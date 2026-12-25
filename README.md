@@ -105,7 +105,7 @@ This short example starts the first camera by itself, and looks again every seco
 - It prefers 640x480. If the camera does not offer it, it picks another size.
 - The camera stays on while the panel is hidden or the game is paused. Call `stop()` on the `WebcamCapture` object, or `stop_capture()` on the panel, to turn it off.
 - One camera at a time. No sound, recording or deinterlacing.
-- Exported (standalone) games have not been tested.
+- Works in an exported (standalone) Windows game, tested with the demo and the same webcam. Godot puts `webcam_interface.dll` next to the game, so keep them together.
 - Speed has not been measured or tuned yet.
 
 See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for how it works and how to run the tests.
