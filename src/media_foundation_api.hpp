@@ -18,6 +18,7 @@
 #include <mfreadwrite.h>
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
 
@@ -25,7 +26,9 @@ namespace webcam_interface::windows {
 
 struct MediaFoundationProcessState {
     // Held by the one owner or catalog thread that is using Media Foundation.
-    std::mutex gate;
+    std::timed_mutex gate;
+    // How long to wait for the gate. An earlier capture may still be closing its camera.
+    std::chrono::milliseconds gate_wait{5000};
     // Set after a failed MFShutdown. It is never cleared.
     std::atomic<bool> unusable{false};
 };

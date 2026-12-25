@@ -59,22 +59,30 @@ extends TextureRect
 
 var capture := WebcamCapture.new()
 var started := false
-
-func _ready() -> void:
-	capture.refresh_devices(true)  # true lists real cameras; false lists only the test pattern
+var next_try := 0
 
 func _process(_delta: float) -> void:
-	if not started and capture.get_catalog().state == "ready":
-		started = capture.start(0, {"assume_progressive": true})
+	if not started:
+		find_and_start()
 	var image := capture.take_image()  # null when there is no new picture
 	if image != null:
 		texture = ImageTexture.create_from_image(image)
+
+func find_and_start() -> void:
+	var catalog := capture.get_catalog()
+	if catalog.state == "in_progress":
+		return
+	if catalog.devices.size() > 1:  # the last entry is always the test pattern
+		started = capture.start(0, {"assume_progressive": true})
+	elif Time.get_ticks_msec() >= next_try:
+		next_try = Time.get_ticks_msec() + 1000
+		capture.refresh_devices(true)  # true lists real cameras; false lists only the test pattern
 
 func _exit_tree() -> void:
 	capture.stop()
 ```
 
-This short example starts the first camera by itself. In a real program, let people choose when their camera turns on.
+This short example starts the first camera by itself, and looks again every second until it finds one. In a real program, let people choose when their camera turns on.
 
 ## Good to know
 

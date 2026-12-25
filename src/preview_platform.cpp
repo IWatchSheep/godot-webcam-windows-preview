@@ -109,8 +109,11 @@ public:
     }
     std::int32_t flush() noexcept override {
         {
-            std::lock_guard lock(gate_);
+            // A frame that is already on its way must finish first, or it would arrive after the
+            // session has forgotten the read it belongs to.
+            std::unique_lock lock(gate_);
             read_pending_ = false;
+            changed_.wait(lock, [this]() { return !delivering_; });
         }
         callbacks_->begin_flush().complete_flush(kAllStreams);
         return 0;
@@ -152,10 +155,16 @@ private:
                     return;
                 }
                 read_pending_ = false;
+                delivering_ = true;
             }
             const auto now = MonotonicClock::now();
             due = std::max(due + std::chrono::duration_cast<MonotonicClock::duration>(kFramePeriod), now);
             deliver(frame, now);
+            {
+                std::lock_guard lock(gate_);
+                delivering_ = false;
+            }
+            changed_.notify_all();
         }
     }
 
@@ -186,6 +195,7 @@ private:
     std::mutex gate_;
     std::condition_variable changed_;
     bool read_pending_{};
+    bool delivering_{};
     bool stopping_{};
     bool created_{};
     std::thread worker_;
@@ -200,17 +210,28 @@ PreviewPlatform::PreviewPlatform(std::shared_ptr<BackendPlatform> cameras)
     }
 }
 
-NativeStatus PreviewPlatform::availability() const noexcept {
-    return cameras_included_.load() ? cameras_->availability() : NativeStatus::success();
+NativeStatus PreviewPlatform::device_availability(const NativeDevice& device) const noexcept {
+    return device.symbolic_link == kTestPatternLink
+        ? NativeStatus::success()
+        : cameras_->device_availability(device);
 }
 
 BackendResult<std::vector<NativeDevice>> PreviewPlatform::enumerate_video_devices() {
     BackendResult<std::vector<NativeDevice>> result{
         std::vector<NativeDevice>{}, NativeStatus::success()};
     if (cameras_included_.load()) {
-        result = cameras_->enumerate_video_devices();
+        try {
+            result = cameras_->enumerate_video_devices();
+        } catch (...) {
+            result = {std::nullopt, NativeStatus::failure(kFailure, {})};
+        }
         if (!result) {
-            return result;
+            // The test pattern still works, so the camera problem becomes a warning.
+            result.value.emplace();
+            result.status.succeeded = true;
+            if (result.status.message.empty()) {
+                result.status.message = "Device enumeration failed.";
+            }
         }
     }
     result.value->push_back(NativeDevice{"Test pattern (no camera)", kTestPatternLink});

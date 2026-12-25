@@ -25,7 +25,7 @@ std::vector<std::unique_ptr<CaptureService>>& retired_services() {
 }
 
 bool is_finished(const CaptureService& service) {
-    return service.snapshot(MonotonicClock::now()).cleanup_confirmed &&
+    return service.snapshot().cleanup_confirmed &&
         service.catalog().state != CatalogState::in_progress;
 }
 
@@ -35,6 +35,13 @@ String text(const std::string& value) {
 
 String text(std::string_view value) {
     return String::utf8(value.data(), static_cast<int64_t>(value.size()));
+}
+
+// A refusal must always say something, even if its own text could not be stored.
+String reason(const NativeStatus& status) {
+    return status.message.empty()
+        ? String("Cameras are unavailable until the application restarts.")
+        : text(status.message);
 }
 
 const char* name_of(CaptureState state) {
@@ -98,8 +105,16 @@ Dictionary describe(const CaptureFormat& format) {
     return result;
 }
 
-// Returns false for a value that is not one of the documented choices.
+// Returns false for a name or value that is not one of the documented choices.
 bool read_options(const Dictionary& input, CaptureOptions& output) {
+    const Array names = input.keys();
+    for (int64_t index = 0; index < names.size(); ++index) {
+        const String name = names[index];
+        if (name != "matrix" && name != "range" && name != "smooth_chroma" &&
+            name != "assume_progressive") {
+            return false;
+        }
+    }
     const String matrix = input.get("matrix", "auto");
     const String range = input.get("range", "auto");
     if (matrix == "bt601") {
@@ -181,9 +196,7 @@ bool WebcamCapture::refresh_devices(bool include_cameras) {
     platform_->set_cameras_included(include_cameras);
     const auto result = service_->begin_enumeration();
     if (!result) {
-        last_error_ = result.status.message.empty()
-            ? String("Cameras are unavailable until the application restarts.")
-            : text(result.status.message);
+        last_error_ = reason(result.status);
     }
     return static_cast<bool>(result);
 }
@@ -215,7 +228,7 @@ bool WebcamCapture::start(int device_index, const Dictionary& options) {
     }
     CaptureOptions capture_options;
     if (!read_options(options, capture_options)) {
-        last_error_ = "Unknown colour option.";
+        last_error_ = "Unknown option name or value.";
         return false;
     }
     const auto catalog = service_->catalog();
@@ -226,7 +239,7 @@ bool WebcamCapture::start(int device_index, const Dictionary& options) {
     const auto started = service_->start(
         catalog.devices[static_cast<std::size_t>(device_index)].token, capture_options);
     if (!started) {
-        last_error_ = text(started.status.message);
+        last_error_ = reason(started.status);
         return false;
     }
     session_id_ = *started.value;
@@ -248,7 +261,7 @@ Dictionary WebcamCapture::get_status() const {
         result["message"] = last_error_;
         return result;
     }
-    const auto snapshot = service_->snapshot(MonotonicClock::now());
+    const auto snapshot = service_->snapshot();
     result["state"] = name_of(snapshot.state);
     result["message"] = text(snapshot.message);
     result["native_code"] = static_cast<int64_t>(snapshot.native_code);

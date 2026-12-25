@@ -17,6 +17,8 @@ namespace {
 constexpr std::int32_t kBackendFailure = static_cast<std::int32_t>(0x80004005U);
 constexpr std::int32_t kInvalidArgument = static_cast<std::int32_t>(0x80070057U);
 constexpr std::int32_t kProtocolFailure = static_cast<std::int32_t>(0x8004A001U);
+// A stop that takes longer than this names the step it is waiting for.
+constexpr auto kSlowStop = std::chrono::seconds{1};
 
 } // namespace
 
@@ -102,8 +104,9 @@ struct SessionControl {
     std::optional<ReadSlot> read_slot;
     std::optional<FlushSlot> flush_slot;
     NativeStatus failure{NativeStatus::success()};
-    // Shown while a failed session is still stopping, so a stuck cleanup names its step.
+    // Shown while a failed or slow session is still stopping, so a stuck cleanup names its step.
     std::string cleanup_step;
+    std::optional<MonotonicClock::time_point> stop_requested_at;
     std::unique_ptr<FrameSequence> sequence;
     std::unique_ptr<FreshnessTracker> freshness;
     LatestFrameMailbox mailbox;
@@ -495,6 +498,9 @@ struct CaptureService::Impl {
     static void accept_stop_locked(SessionControl& control) noexcept {
         control.stop_accepted = true;
         control.user_stop = true;
+        if (!control.stop_requested_at) {
+            control.stop_requested_at = MonotonicClock::now();
+        }
         control.state = CaptureState::stopping;
         control.stop_mailbox_locked();
         control.changed.notify_all();
@@ -512,13 +518,14 @@ struct CaptureService::Impl {
         if (active) {
             return {std::nullopt, NativeStatus::failure(kInvalidArgument, "Capture service is busy.")};
         }
-        auto availability = platform->availability();
-        if (!availability.succeeded) {
-            return {std::nullopt, std::move(availability)};
-        }
         if (token.generation == 0 || token.generation != catalog_generation ||
             token.ordinal >= devices.size()) {
             return {std::nullopt, NativeStatus::failure(kInvalidArgument, "Camera selection is stale.")};
+        }
+        auto availability =
+            platform->device_availability(devices[static_cast<std::size_t>(token.ordinal)]);
+        if (!availability.succeeded) {
+            return {std::nullopt, std::move(availability)};
         }
         auto new_id = session_ids.next();
         if (!new_id) {
@@ -608,13 +615,20 @@ struct CaptureService::Impl {
                 return ReadOutcome::stop;
             }
             const auto received_at = slot.notification.received_at;
-            const auto publish_result = control.mailbox.publish(FramePacket{
-                *identity.value, std::move(*slot.notification.frame), received_at});
+            static_cast<void>(control.freshness->observe_frame(received_at));
+            FramePacket packet{*identity.value, std::move(*slot.notification.frame), received_at};
+            // Publishing scans every pixel, so other threads must not wait for it. A Stop in the
+            // meantime closes the mailbox, which then refuses the frame.
+            lock.unlock();
+            const auto publish_result = control.mailbox.publish(std::move(packet));
+            lock.lock();
+            if (control.stop_accepted || control.state != CaptureState::running) {
+                return ReadOutcome::stop;
+            }
             if (publish_result != CoreError::none) {
                 control.set_failure_locked(kBackendFailure, "Frame mailbox rejected a validated capture frame.");
                 return ReadOutcome::stop;
             }
-            static_cast<void>(control.freshness->observe_frame(received_at));
         }
         control.read_slot.reset();
         return ReadOutcome::next_read;
@@ -1094,16 +1108,24 @@ NativeStatus CaptureService::stop(std::int64_t session_id) noexcept {
     return NativeStatus::success();
 }
 
-CaptureSnapshot CaptureService::snapshot(MonotonicClock::time_point now) const {
+CaptureSnapshot CaptureService::snapshot(std::optional<MonotonicClock::time_point> now) const {
     std::lock_guard service_lock(impl_->service_gate);
     if (!impl_->active) {
         return impl_->last_snapshot;
     }
     const auto& active = *impl_->active;
     std::lock_guard session_lock(active.gate);
+    const auto time = now.value_or(MonotonicClock::now());
     auto message = active.failure.message;
-    if (active.fatal_failure && !active.cleanup_step.empty()) {
-        message += " Cleanup step: " + active.cleanup_step;
+    if (active.fatal_failure) {
+        if (!active.cleanup_step.empty()) {
+            message += " Cleanup step: " + active.cleanup_step;
+        }
+    } else if (active.stop_requested_at && time - *active.stop_requested_at >= kSlowStop) {
+        // Before cleanup starts, the owner is still inside a camera call.
+        message = "Stopping is taking longer than usual. Cleanup step: " +
+            (active.cleanup_step.empty() ? std::string{"waiting for the camera to respond"}
+                                         : active.cleanup_step);
     }
     return CaptureSnapshot{
         active.state,
@@ -1111,7 +1133,7 @@ CaptureSnapshot CaptureService::snapshot(MonotonicClock::time_point now) const {
         active.cleanup_confirmed,
         active.failure.native_code,
         std::move(message),
-        active.freshness->evaluate(now),
+        active.freshness->evaluate(time),
         active.format
     };
 }

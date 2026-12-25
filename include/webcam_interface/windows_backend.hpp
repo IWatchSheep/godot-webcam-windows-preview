@@ -217,6 +217,12 @@ public:
     [[nodiscard]] virtual NativeStatus availability() const noexcept {
         return NativeStatus::success();
     }
+    // Whether this device can be started now. A failure must carry a message.
+    [[nodiscard]] virtual NativeStatus device_availability(const NativeDevice& device) const noexcept {
+        static_cast<void>(device);
+        return availability();
+    }
+    // A success may carry a warning in its status message.
     virtual BackendResult<std::vector<NativeDevice>> enumerate_video_devices() = 0;
     [[nodiscard]] virtual std::unique_ptr<NativeCaptureSession> create_session(
         const NativeDevice& device,
@@ -263,7 +269,9 @@ public:
         DeviceToken token,
         const CaptureOptions& options = {});
     [[nodiscard]] NativeStatus stop(std::int64_t session_id) noexcept;
-    [[nodiscard]] CaptureSnapshot snapshot(MonotonicClock::time_point now) const;
+    // Without a time, the clock is read once the state is locked, so no frame can be newer than it.
+    [[nodiscard]] CaptureSnapshot snapshot(
+        std::optional<MonotonicClock::time_point> now = std::nullopt) const;
     [[nodiscard]] std::optional<FramePacket> take_latest();
 
 private:

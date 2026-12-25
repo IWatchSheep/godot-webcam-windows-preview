@@ -12,9 +12,11 @@
 #include <algorithm>
 #include <atomic>
 #include <charconv>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -131,6 +133,18 @@ int g_module_anchor{};
 [[nodiscard]] std::string describe(const CaptureMode& mode) {
     return std::to_string(mode.width) + "x" + std::to_string(mode.height) + " " +
         std::string(to_string(mode.format));
+}
+
+// Waits for an earlier capture that is still closing its camera. The wait is limited because a
+// failed cleanup can hold the gate forever. Runs on worker threads only.
+[[nodiscard]] std::unique_lock<std::timed_mutex> wait_for_gate(
+    MediaFoundationProcessState& process, const std::function<bool()>& stop_requested) {
+    constexpr std::chrono::milliseconds step{20};
+    const auto deadline = MonotonicClock::now() + process.gate_wait;
+    std::unique_lock lock(process.gate, std::defer_lock);
+    while (!lock.try_lock_for(step) && !stop_requested() && MonotonicClock::now() < deadline) {
+    }
+    return lock;
 }
 
 struct NativeSessionState {
@@ -414,6 +428,30 @@ private:
 
     [[nodiscard]] ConvertedSample convert_linear(
         const FrameFormat& format, IMFMediaBuffer* buffer, std::size_t held_elsewhere) {
+        const bool rgb32 = format.delivered == CameraFormat::rgb32;
+        const bool yuy2 = format.delivered == CameraFormat::yuy2;
+        const std::int64_t packed_stride = std::int64_t{format.width} * (rgb32 ? 4 : yuy2 ? 2 : 1);
+        const std::int64_t stride = format.stride ? std::int64_t{*format.stride} : packed_stride;
+        // YUY2 may have padded rows if the buffer holds them. For NV12 the declared stride does not
+        // say where the chroma plane starts, so only packed rows are safe.
+        if (!rgb32 && stride != packed_stride) {
+            DWORD length{};
+            const HRESULT length_result = buffer->GetCurrentLength(&length);
+            if (FAILED(length_result)) {
+                return {std::nullopt, length_result, "Unable to read sample buffer length."};
+            }
+            const bool fits = stride > packed_stride &&
+                stride * (format.height - 1) + packed_stride <= std::int64_t{length};
+            if (!yuy2 || !fits) {
+                return {std::nullopt, MF_E_INVALIDMEDIATYPE,
+                    "The camera declares " + std::to_string(stride) + " bytes per row, but " +
+                    std::to_string(packed_stride) + " were expected for " +
+                    std::to_string(format.width) + "x" + std::to_string(format.height) + " " +
+                    std::string(to_string(format.delivered)) + " video in a " +
+                    std::to_string(length) + "-byte buffer."};
+            }
+        }
+
         BYTE* base{};
         DWORD maximum{};
         DWORD current{};
@@ -424,13 +462,6 @@ private:
         const auto unlock = [buffer]() noexcept { return buffer->Unlock(); };
         const auto* data = current <= maximum ? reinterpret_cast<const std::byte*>(base) : nullptr;
 
-        // Linear YUV always uses the smallest stride. A type that declares another is ambiguous.
-        const std::int64_t stride = format.delivered == CameraFormat::rgb32
-            ? std::int64_t{format.stride.value_or(0)}
-            : std::int64_t{format.width} * (format.delivered == CameraFormat::yuy2 ? 2 : 1);
-        if (format.stride && *format.stride != stride) {
-            data = nullptr;
-        }
         const auto offset = stride >= 0
             ? std::uint64_t{0}
             : static_cast<std::uint64_t>(-stride) * static_cast<std::uint64_t>(format.height - 1);
@@ -534,8 +565,10 @@ public:
             return NativeStatus::failure(E_ABORT, "Capture startup stopped by request.");
         }
         auto& process = api_->process_state();
-        // Never wait here: another service may hold the gate forever after a failed cleanup.
-        mf_lock_ = std::unique_lock<std::mutex>(process.gate, std::try_to_lock);
+        mf_lock_ = wait_for_gate(process, stop_requested);
+        if (stop_requested()) {
+            return NativeStatus::failure(E_ABORT, "Capture startup stopped by request.");
+        }
         if (!mf_lock_.owns_lock()) {
             return NativeStatus::failure(
                 HRESULT_FROM_WIN32(ERROR_BUSY), "Media Foundation is in use by another capture operation.");
@@ -976,7 +1009,7 @@ private:
     ComPtr<IMFSourceReader> reader_;
     ComPtr<IMFAttributes> reader_attributes_;
     ComPtr<SourceReaderCallback> callback_;
-    std::unique_lock<std::mutex> mf_lock_;
+    std::unique_lock<std::timed_mutex> mf_lock_;
     DWORD video_stream_index_{};
     CaptureMode mode_;
     bool com_initialized_{};
@@ -1059,18 +1092,21 @@ public:
     }
 
     [[nodiscard]] NativeStatus availability() const noexcept override {
-        return api_->process_state().unusable.load(std::memory_order_acquire)
-            ? NativeStatus{
-                false,
-                true,
-                static_cast<std::int32_t>(MF_E_PLATFORM_NOT_INITIALIZED),
-                {}}
-            : NativeStatus::success();
+        if (!api_->process_state().unusable.load(std::memory_order_acquire)) {
+            return NativeStatus::success();
+        }
+        NativeStatus status{false, true, static_cast<std::int32_t>(MF_E_PLATFORM_NOT_INITIALIZED), {}};
+        try {
+            status.message = "Cameras are unavailable until the application restarts.";
+        } catch (...) {
+            status.message.clear();
+        }
+        return status;
     }
 
     BackendResult<std::vector<NativeDevice>> enumerate_video_devices() override {
         auto& process = api_->process_state();
-        std::unique_lock mf_lock(process.gate, std::try_to_lock);
+        const auto mf_lock = wait_for_gate(process, []() { return false; });
         if (!mf_lock.owns_lock()) {
             return {std::nullopt, NativeStatus::failure(
                 HRESULT_FROM_WIN32(ERROR_BUSY), "Media Foundation is in use by another capture operation.")};

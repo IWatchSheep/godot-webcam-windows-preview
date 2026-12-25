@@ -22,6 +22,8 @@ var capture := WebcamCapture.new()
 var _texture: ImageTexture
 var _waiting_for_devices := false
 var _notice := ""
+var _last_choice := ""
+var _last_index := -1
 
 
 func _ready() -> void:
@@ -75,11 +77,27 @@ func _update_devices() -> void:
 	if catalog.state == "in_progress":
 		return
 	_waiting_for_devices = false
-	_devices.clear()
-	for device_name: String in catalog.devices:
-		_devices.add_item(device_name)
-	if catalog.state == "failed":
+	_show_devices(catalog.devices)
+	# The test pattern can be ready even though the cameras could not be listed.
+	if catalog.state == "failed" or catalog.message != "":
 		_notice = "Could not list cameras. " + str(catalog.message)
+
+
+## Fills the list and keeps the earlier choice if that device is still there.
+func _show_devices(names: Array) -> void:
+	# A list with only the test pattern offered no choice, so there is nothing to remember.
+	if _devices.item_count > 1 and _devices.selected >= 0:
+		_last_index = _devices.selected
+		_last_choice = _devices.get_item_text(_last_index)
+	_devices.clear()
+	for device_name: String in names:
+		_devices.add_item(device_name)
+	# Two cameras can share a name, so the same place in the list is tried first.
+	var index := names.find(_last_choice, maxi(_last_index, 0))
+	if index != _last_index:
+		index = names.find(_last_choice)
+	if index >= 0:
+		_devices.select(index)
 
 
 func _update_picture(status: Dictionary) -> void:

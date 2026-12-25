@@ -19,7 +19,9 @@ public:
     // When false, enumeration returns only the test pattern and makes no device call.
     void set_cameras_included(bool included) noexcept { cameras_included_.store(included); }
 
-    [[nodiscard]] NativeStatus availability() const noexcept override;
+    // The test pattern never depends on the cameras.
+    [[nodiscard]] NativeStatus device_availability(const NativeDevice& device) const noexcept override;
+    // If the cameras cannot be listed, returns the test pattern alone with a warning message.
     BackendResult<std::vector<NativeDevice>> enumerate_video_devices() override;
     [[nodiscard]] std::unique_ptr<NativeCaptureSession> create_session(
         const NativeDevice& device,

@@ -19,15 +19,16 @@ Rules the code follows:
 - Camera work runs on its own threads, so the game does not wait for the camera while it runs.
 - Only the newest frame is kept. A slow game skips frames and does not build up a queue.
 - Windows is asked for the camera's own video format. The project converts the colours itself, so the result is the same on every PC.
-- A session counts as stopped only when Windows has released the camera. If that never happens, the status line names the step that is stuck.
+- A session counts as stopped only when Windows has released the camera. If that takes longer than a second, the status line names the step it is waiting for.
+- Only one capture can use the camera system at a time. A new one waits up to 5 seconds for an earlier one to close its camera.
 - On exit, Godot waits up to 5 seconds for the camera to close.
 
 ## `WebcamCapture`
 
 | Method | What it does |
 |---|---|
-| `refresh_devices(include_cameras)` | Starts listing cameras. The test pattern is always included |
-| `get_catalog()` | Returns `state`, `message` and `devices` |
+| `refresh_devices(include_cameras)` | Starts listing cameras. The test pattern is always included, as the last entry |
+| `get_catalog()` | Returns `state`, `message` and `devices`. If the cameras could not be listed, `state` is still `ready`, `devices` holds only the test pattern, and `message` gives the reason |
 | `start(device_index, options)` | Starts a camera. Returns `false` if it cannot |
 | `stop()` | Stops the camera without waiting |
 | `get_status()` | Returns the state, message, picture freshness and video format |
@@ -35,7 +36,7 @@ Rules the code follows:
 | `get_last_sequence()` | Returns the number of the last frame taken |
 | `get_last_error()` | Explains why the last call failed |
 
-Options for `start`: `matrix` (`auto`, `bt601`, `bt709`), `range` (`auto`, `limited`, `full`), `smooth_chroma` (on by default) and `assume_progressive` (off by default).
+Options for `start`: `matrix` (`auto`, `bt601`, `bt709`), `range` (`auto`, `limited`, `full`), `smooth_chroma` (on by default) and `assume_progressive` (off by default). An unknown name or value is refused.
 
 ## Tests
 

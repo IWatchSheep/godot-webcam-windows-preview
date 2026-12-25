@@ -162,6 +162,9 @@ if(WEBCAM_BUILD_WINDOWS_BACKEND)
             TC64.AsynchronousEnumeration
             TC64.EnumerationFailureAndDestruction
             PATTERN.PreviewPlatform
+            PATTERN.WithoutCameras
+            PATTERN.StopRace
+            TC68.SnapshotClock
         )
         webcam_add_backend_tests(webcam_media_foundation_adapter_tests
             tests/media_foundation_adapter_tests.cpp
@@ -177,6 +180,7 @@ if(WEBCAM_BUILD_WINDOWS_BACKEND)
             MF.TC74.UnpluggedCamera
             MF.TC76.MfShutdownFailure
             MF.TC76.OwnerThread
+            MF.TC76.WaitsForEarlierCapture
             MF.TC109.YuvFrames
             MF.TC100.DeclaredStride
             MF.TC104.ModeOrder

@@ -752,9 +752,55 @@ void test_source_shutdown_failure() {
     CHECK_EQ(world->live_objects.load(), 1);
     CHECK_EQ(world->startups.load() - world->shutdowns.load(), 1);
 
-    // Another service must fail promptly instead of waiting for the retained owner.
+    // The retained owner never lets go, so another service must give up after the limited wait.
+    world->process.gate_wait = 100ms;
     TestService other(platform_for(world));
-    CHECK(enumerate_devices(other).state == CatalogState::failed);
+    const auto refused = enumerate_devices(other);
+    CHECK(refused.state == CatalogState::failed);
+    CHECK(refused.status.message.find("in use") != std::string::npos);
+}
+
+// A new scene may list and start cameras while the old scene's camera is still closing.
+void test_waits_for_earlier_capture() {
+    auto world = std::make_shared<World>();
+    world->samples = {make_sample({linear(join({kRow0, kRow1}))})};
+    TestService service(platform_for(world));
+    const auto hold_gate = [&world](std::atomic<bool>& held) {
+        return std::thread([&world, &held]() {
+            std::lock_guard lock(world->process.gate);
+            held = true;
+            std::this_thread::sleep_for(300ms);
+        });
+    };
+    std::atomic<bool> listing{};
+    auto first = hold_gate(listing);
+    wait_until([&listing]() { return listing.load(); }, "The gate was not taken.");
+    CHECK(service.begin_enumeration());
+    wait_until([&service]() { return service.catalog().state != CatalogState::in_progress; },
+        "Listing did not finish.");
+    first.join();
+    const auto catalog = service.catalog();
+    CHECK(catalog.state == CatalogState::ready);
+
+    std::atomic<bool> starting{};
+    auto second = hold_gate(starting);
+    wait_until([&starting]() { return starting.load(); }, "The gate was not taken.");
+    const auto started = service.start(catalog.devices.front().token);
+    CHECK(started);
+    wait_until([&service]() { return service.take_latest().has_value(); }, "Start did not wait.");
+    second.join();
+    CHECK(service.stop(*started.value).succeeded);
+    wait_for_state(service, CaptureState::idle, "Session did not stop.");
+
+    // Stop must end the wait early, without an error and without opening the camera.
+    const auto sources = world->sources.load();
+    std::unique_lock lock(world->process.gate);
+    const auto waiting = service.start(catalog.devices.front().token);
+    CHECK(waiting);
+    std::this_thread::sleep_for(50ms);
+    CHECK(service.stop(*waiting.value).succeeded);
+    wait_for_state(service, CaptureState::idle, "Stop did not end the wait.");
+    CHECK_EQ(world->sources.load(), sources);
 }
 
 // An unplugged camera reports ERROR, and its source may already have shut itself down.
@@ -792,7 +838,9 @@ void test_mf_shutdown_failure() {
     CHECK(failed.state == CatalogState::failed);
     CHECK(!failed.status.cleanup_confirmed);
     CHECK_EQ(catalog_world->co_balance.load(), 0);
-    CHECK(!catalog_service.begin_enumeration());
+    const auto refused = catalog_service.begin_enumeration();
+    CHECK(!refused);
+    CHECK(!refused.status.message.empty());
     CHECK_EQ(catalog_world->startups.load(), 1);
 }
 
@@ -921,14 +969,47 @@ void test_yuv_frames() {
     CHECK_EQ(nv12_surface->locks.load(), 0);
 }
 
-void test_declared_stride_must_agree() {
-    for (const auto& [stride, accepted] : {std::pair{4U, true}, std::pair{6U, false}}) {
+void test_declared_stride() {
+    const auto yuy2 = MFVideoFormat_YUY2;
+    const auto packed = join({kYuy2Row, kYuy2Row});
+    const auto padded = join({kYuy2Row, kPadding, kYuy2Row});
+    const auto short_padded = std::vector<BYTE>(padded.begin(), padded.end() - 1);
+    const auto yuy2_pixels = converted(YuvFormat::yuy2, packed, YuvMatrix::bt601, YuvRange::limited);
+    const auto nv12_pixels = converted(YuvFormat::nv12, kNv12, YuvMatrix::bt601, YuvRange::limited);
+    struct Case {
+        const char* name;
+        GUID subtype;
+        LONG stride;
+        std::vector<BYTE> data;
+        const std::vector<std::byte>* expected;
+    };
+    for (const auto& item : {
+             Case{"YUY2 packed", yuy2, 4, packed, &yuy2_pixels},
+             Case{"YUY2 padded", yuy2, 8, padded, &yuy2_pixels},
+             Case{"YUY2 padded, last row padded too", yuy2, 8, join({padded, kPadding}), &yuy2_pixels},
+             Case{"YUY2 one byte short", yuy2, 8, short_padded, nullptr},
+             Case{"YUY2 stride too small", yuy2, 2, packed, nullptr},
+             Case{"YUY2 bottom-up", yuy2, -4, packed, nullptr},
+             Case{"NV12 packed", MFVideoFormat_NV12, 2, kNv12, &nv12_pixels},
+             Case{"NV12 padded", MFVideoFormat_NV12, 4, std::vector<BYTE>(12, 100), nullptr}}) {
         auto world = std::make_shared<World>();
-        world->modes = {mode_of(MFVideoFormat_YUY2)};
-        world->set_stride(static_cast<LONG>(stride));
-        world->samples = {make_sample({linear(join({kYuy2Row, kYuy2Row, kPadding}))})};
+        world->modes = {mode_of(item.subtype)};
+        world->set_stride(item.stride);
+        const auto record = linear(item.data);
+        world->samples = {make_sample({record})};
         TestService service(platform_for(world));
-        CHECK_EQ(capture_one(world, service).has_value(), accepted);
+        const auto frame = capture_one(world, service);
+        const auto message = service.snapshot().message;
+        const bool ok = item.expected != nullptr
+            ? frame && frame->frame.pixels == *item.expected
+            // The reason must name the declared and the expected row size.
+            : !frame && message.find("declares " + std::to_string(item.stride) + " bytes") !=
+                    std::string::npos &&
+                message.find(IsEqualGUID(item.subtype, yuy2) ? "4 were expected" : "2 were expected") !=
+                    std::string::npos;
+        if (!ok || record->locks != record->unlocks) {
+            throw TestFailure(std::string("Unexpected stride result: ") + item.name + " " + message);
+        }
     }
 }
 
@@ -1154,8 +1235,9 @@ int main(int argc, char** argv) {
         TestCase{"MF.TC74.UnpluggedCamera", test_unplugged_camera},
         TestCase{"MF.TC76.MfShutdownFailure", test_mf_shutdown_failure},
         TestCase{"MF.TC76.OwnerThread", test_owner_thread_only},
+        TestCase{"MF.TC76.WaitsForEarlierCapture", test_waits_for_earlier_capture},
         TestCase{"MF.TC109.YuvFrames", test_yuv_frames},
-        TestCase{"MF.TC100.DeclaredStride", test_declared_stride_must_agree},
+        TestCase{"MF.TC100.DeclaredStride", test_declared_stride},
         TestCase{"MF.TC104.ModeOrder", test_mode_order},
         TestCase{"MF.TC105.MjpegOutputs", test_mjpeg_outputs},
         TestCase{"MF.TC106.TypeChange", test_type_change_while_running},

@@ -10,6 +10,7 @@
 #include <exception>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -73,7 +74,9 @@ public:
         return service_->start(token, options);
     }
     [[nodiscard]] auto stop(std::int64_t id) { return service_->stop(id); }
-    [[nodiscard]] auto snapshot() const { return service_->snapshot(MonotonicClock::now()); }
+    [[nodiscard]] auto snapshot(std::optional<MonotonicClock::time_point> now = std::nullopt) const {
+        return service_->snapshot(now);
+    }
     [[nodiscard]] auto take_latest() { return service_->take_latest(); }
 
 private:

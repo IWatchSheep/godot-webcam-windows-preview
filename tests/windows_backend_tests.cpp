@@ -321,7 +321,14 @@ public:
     explicit FakePlatform(std::shared_ptr<FakeBehavior> state) : state_(std::move(state)) {}
 
     [[nodiscard]] NativeStatus availability() const noexcept override {
-        return availability_;
+        if (!unavailable_) {
+            return NativeStatus::success();
+        }
+        NativeStatus status;
+        status.succeeded = false;
+        status.native_code = -8;
+        status.message = "Injected loss.";
+        return status;
     }
 
     BackendResult<std::vector<NativeDevice>> enumerate_video_devices() override {
@@ -353,7 +360,7 @@ public:
         return std::make_unique<FakeSession>(state_);
     }
 
-    NativeStatus availability_{NativeStatus::success()};
+    std::atomic<bool> unavailable_{};
 
 private:
     std::shared_ptr<FakeBehavior> state_;
@@ -944,7 +951,14 @@ void test_tc73_missing_onflush_stays_unconfirmed() {
         return state->flush_entered;
     }, "Stop did not issue Flush.");
     check_unconfirmed(service);
-    CHECK(service.stop(id).succeeded);
+    // A normal stop shows no text at first. A slow one names the step it is waiting for.
+    const auto now = MonotonicClock::now();
+    CHECK(service.snapshot(now).message.empty());
+    const auto slow = service.snapshot(now + 2s);
+    CHECK(slow.state == CaptureState::stopping);
+    CHECK(slow.message.find("Cleanup step: flushing the reader") != std::string::npos);
+    CHECK(service.stop(id).succeeded); // A repeated Stop does not restart the clock.
+    CHECK(!service.snapshot(now + 1s).message.empty());
     service.keep_until_process_exit();
     std::lock_guard lock(state->gate);
     CHECK_EQ(state->flush_calls, 1U);
@@ -1289,10 +1303,154 @@ void test_preview_platform() {
         wait_for_state(service, CaptureState::idle, "The test pattern did not stop.");
     }
 
+    // A failed camera list still offers the test pattern, together with the reason.
     platform->set_cameras_included(true);
-    CHECK(enumerate_devices(service).state == CatalogState::failed);
+    const auto thrown = enumerate_devices(service);
+    CHECK(thrown.state == CatalogState::ready);
+    CHECK_EQ(thrown.devices.size(), 1U);
+    CHECK(!thrown.status.message.empty());
     state->throw_catalog = false;
-    CHECK_EQ(enumerate_devices(service).devices.size(), state->catalog.size() + 1U);
+    state->fail_catalog = true;
+    const auto failed = enumerate_devices(service);
+    CHECK(failed.state == CatalogState::ready);
+    CHECK_EQ(failed.devices.size(), 1U);
+    CHECK(failed.status.message == "Injected catalog failure.");
+    const auto started = service.start(failed.devices.front().token);
+    CHECK(started);
+    CHECK(service.stop(*started.value).succeeded);
+    wait_for_state(service, CaptureState::idle, "The test pattern did not stop after a failed list.");
+    state->fail_catalog = false;
+    const auto all = enumerate_devices(service);
+    CHECK_EQ(all.devices.size(), state->catalog.size() + 1U);
+    CHECK(all.status.message.empty());
+}
+
+// The test pattern does not need the cameras, so losing them must not block it.
+void test_pattern_without_cameras() {
+    const auto cameras = std::make_shared<FakePlatform>(std::make_shared<FakeBehavior>());
+    const auto platform = std::make_shared<PreviewPlatform>(cameras);
+    platform->set_cameras_included(true);
+    TestService service(platform);
+    const auto catalog = enumerate_devices(service);
+    CHECK_EQ(catalog.devices.size(), 3U);
+    cameras->unavailable_ = true;
+    const auto refused = service.start(catalog.devices.front().token);
+    CHECK(!refused);
+    CHECK(refused.status.message == "Injected loss.");
+    const auto started = service.start(catalog.devices.back().token);
+    CHECK(started);
+    wait_until([&service]() { return service.take_latest().has_value(); },
+        "The test pattern needs the cameras.");
+    CHECK(service.stop(*started.value).succeeded);
+    wait_for_state(service, CaptureState::idle, "The test pattern did not stop.");
+}
+
+// Forwards to the real test pattern, but presses Stop just before the first read is issued. The
+// first frame is due at once, so its delivery races with the Flush that follows.
+class StopRacePlatform final : public BackendPlatform {
+public:
+    BackendResult<std::vector<NativeDevice>> enumerate_video_devices() override {
+        return pattern_.enumerate_video_devices();
+    }
+    std::unique_ptr<NativeCaptureSession> create_session(
+        const NativeDevice& device, const CaptureOptions& options, NativeStatus& status) override {
+        return std::make_unique<Session>(*this, pattern_.create_session(device, options, status));
+    }
+    std::function<void()> press_stop;
+    std::chrono::nanoseconds flush_delay{};
+
+private:
+    class Session final : public NativeCaptureSession {
+    public:
+        Session(StopRacePlatform& owner, std::unique_ptr<NativeCaptureSession> inner)
+            : owner_(owner), inner_(std::move(inner)) {}
+        NativeStatus initialize(std::shared_ptr<CaptureCallbacks> callbacks,
+            const std::function<bool()>& stop_requested) override {
+            return inner_->initialize(std::move(callbacks), stop_requested);
+        }
+        std::uint32_t video_stream_index() const noexcept override { return inner_->video_stream_index(); }
+        std::optional<MonotonicClock::duration> nominal_frame_period() const noexcept override {
+            return inner_->nominal_frame_period();
+        }
+        std::int32_t read_sample() noexcept override {
+            owner_.press_stop();
+            return inner_->read_sample();
+        }
+        std::int32_t flush() noexcept override {
+            const auto until = MonotonicClock::now() + owner_.flush_delay;
+            while (MonotonicClock::now() < until) {
+            }
+            return inner_->flush();
+        }
+        NativeStatus revalidate_current_media_type() override { return NativeStatus::success(); }
+        bool reader_was_created() const noexcept override { return inner_->reader_was_created(); }
+        void release_reader_and_callback_references() noexcept override {
+            inner_->release_reader_and_callback_references();
+        }
+        bool source_was_created() const noexcept override { return inner_->source_was_created(); }
+        NativeStatus shutdown_source_once() noexcept override { return inner_->shutdown_source_once(); }
+        NativeStatus finish_media_foundation() noexcept override { return inner_->finish_media_foundation(); }
+        bool owner_must_remain_alive() const noexcept override { return false; }
+
+    private:
+        StopRacePlatform& owner_;
+        std::unique_ptr<NativeCaptureSession> inner_;
+    };
+
+    PreviewPlatform pattern_{std::make_shared<FakePlatform>(std::make_shared<FakeBehavior>())};
+};
+
+void test_pattern_stop_race() {
+    const auto platform = std::make_shared<StopRacePlatform>();
+    TestService service(platform);
+    const auto token = enumerate_devices(service).devices.front().token;
+    std::atomic<std::int64_t> id{};
+    platform->press_stop = [&service, &id]() {
+        while (id == 0) {
+            std::this_thread::yield();
+        }
+        static_cast<void>(service.stop(id));
+    };
+    for (int round = 0; round < 6000; ++round) {
+        id = 0;
+        platform->flush_delay = std::chrono::nanoseconds{(round % 100) * 200};
+        const auto started = service.start(token);
+        CHECK(started);
+        id = *started.value;
+        // Sleeping would take up to 16 ms a round on Windows, so this waits without it.
+        const auto deadline = MonotonicClock::now() + 3s;
+        while (service.snapshot().state != CaptureState::idle &&
+               service.snapshot().state != CaptureState::error) {
+            if (MonotonicClock::now() >= deadline) {
+                throw TestFailure("Stop " + std::to_string(round) + " did not finish.");
+            }
+            std::this_thread::yield();
+        }
+        if (service.snapshot().state != CaptureState::idle) {
+            throw TestFailure("Stop " + std::to_string(round) + " ended in an error: " +
+                service.snapshot().message);
+        }
+    }
+}
+
+// Reading the clock before waiting for the state could make the newest frame look like it came
+// from the future.
+void test_snapshot_clock() {
+    auto state = std::make_shared<FakeBehavior>();
+    ReadPlan plan;
+    plan.callback = true;
+    plan.has_sample = true;
+    plan.stream_index = 3;
+    plan.frame = one_pixel();
+    state->reads.assign(1, plan);
+    TestService service(std::make_shared<FakePlatform>(state));
+    const auto before = MonotonicClock::now();
+    const auto id = start_service(service);
+    wait_until([&service]() { return service.take_latest().has_value(); }, "No frame arrived.");
+    CHECK(service.snapshot(before).freshness.state == FreshnessState::invalid_time);
+    CHECK(service.snapshot().freshness.state == FreshnessState::fresh);
+    CHECK(service.stop(id).succeeded);
+    wait_for_state(service, CaptureState::idle, "Session did not stop.");
 }
 
 static_assert(noexcept(std::declval<CaptureCallbacks&>().begin_read(0, 0, 0, false, {})));
@@ -1333,7 +1491,10 @@ int main(int argc, char** argv) {
         TestCase{"TC77.ExceptionsAndRetry", test_exceptions_clean_up_and_allow_retry},
         TestCase{"TC64.AsynchronousEnumeration", test_enumeration_is_asynchronous},
         TestCase{"TC64.EnumerationFailureAndDestruction", test_enumeration_failure_and_destruction},
-        TestCase{"PATTERN.PreviewPlatform", test_preview_platform}
+        TestCase{"PATTERN.PreviewPlatform", test_preview_platform},
+        TestCase{"PATTERN.WithoutCameras", test_pattern_without_cameras},
+        TestCase{"PATTERN.StopRace", test_pattern_stop_race},
+        TestCase{"TC68.SnapshotClock", test_snapshot_clock}
     };
     return run_tests(tests, argc, argv);
 }

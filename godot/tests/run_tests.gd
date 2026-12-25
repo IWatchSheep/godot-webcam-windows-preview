@@ -51,6 +51,8 @@ func _test_extension() -> void:
 		"the device list arrives")
 	check(capture.get_catalog().devices == ["Test pattern (no camera)"], "only the test pattern is listed")
 	check(not capture.start(0, {"matrix": "wrong"}), "an unknown option is refused")
+	check(not capture.start(0, {"assume_progresive": true}), "a misspelled option name is refused")
+	check(capture.get_last_error() != "", "the misspelled name has a message")
 
 	for round_number in 2:
 		check(capture.start(0, {"matrix": "bt601"}), "the test pattern starts")
@@ -97,8 +99,28 @@ func _test_scene() -> void:
 	check(preview.view.texture == null, "Stop removes the picture at once")
 	check(await wait_for(func() -> bool: return preview.capture.get_status().state == "idle"),
 		"the panel returns to idle")
+	_test_device_choice(preview)
 	main.queue_free()
 	await process_frame
+
+
+## Uses made-up names only. Nothing here is started.
+func _test_device_choice(preview: WebcamPreview) -> void:
+	var devices := preview._devices
+	preview._show_devices(["Camera 1", "Camera 2", "Test pattern"])
+	check(devices.selected == 0, "the first camera is chosen when cameras first appear")
+	devices.select(1)
+	preview._show_devices(["Camera 1", "Camera 2", "Test pattern"])
+	check(devices.selected == 1, "listing again keeps the chosen camera")
+	preview._show_devices(["Camera 0", "Camera 1", "Camera 2", "Test pattern"])
+	check(devices.selected == 2, "the choice follows the camera's name")
+	preview._show_devices(["Test pattern"])
+	preview._show_devices(["Camera 1", "Camera 2", "Test pattern"])
+	check(devices.selected == 1, "the choice survives a failed listing")
+	preview._show_devices(["Same", "Same", "Test pattern"])
+	devices.select(1)
+	preview._show_devices(["Same", "Same", "Test pattern"])
+	check(devices.selected == 1, "two cameras with one name are not mixed up")
 
 
 func _test_effects(main: Control, preview: WebcamPreview) -> void:
