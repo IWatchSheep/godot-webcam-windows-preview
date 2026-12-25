@@ -1,0 +1,34 @@
+# JetBrains IDE metadata
+.idea/
+*.iml
+
+# CMake and native build output
+/build/
+/build-*/
+/cmake-build-*/
+/out/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+CTestTestfile.cmake
+Testing/
+
+# Logs, private evidence, and local secrets
+*.log
+/capture-evidence/
+/private-capture-evidence/
+/test-evidence/private/
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Pinned dependency source, fetched separately (see README.md)
+/third_party/
+
+# Godot import cache and built extension
+/godot/.godot/
+/godot/addons/webcam_interface/bin/

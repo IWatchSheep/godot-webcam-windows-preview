@@ -1,0 +1,10 @@
+[configuration]
+
+entry_symbol = "webcam_interface_init"
+compatibility_minimum = "4.8"
+reloadable = false
+
+[libraries]
+
+windows.debug.x86_64 = "res://addons/webcam_interface/bin/webcam_interface.dll"
+windows.release.x86_64 = "res://addons/webcam_interface/bin/webcam_interface.dll"
