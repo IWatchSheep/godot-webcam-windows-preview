@@ -52,7 +52,17 @@ Use this file for the first run, not the Godot editor. Godot 4.8 can crash the f
 
 ## Use it in your own project
 
-Copy `godot/addons/webcam_interface` into your project's `addons` folder, including the built `bin` folder. Then add `webcam_preview.tscn` to a scene, or use the `WebcamCapture` class yourself:
+Copy `godot/addons/webcam_interface` into your project's `addons` folder, including the built `bin` folder.
+
+**Before you open the project in Godot**, add this line to `.godot/extension_list.cfg` in your project. Create the folder and file if they do not exist, and keep any lines already there:
+
+```text
+res://addons/webcam_interface/webcam_interface.gdextension
+```
+
+Without it, Godot 4.8 can crash the first time it finds the new extension. This is a Godot bug that also happens with an extension that does nothing. If it does crash, open the project again and it should work.
+
+Then add `webcam_preview.tscn` to a scene, or use the `WebcamCapture` class yourself:
 
 ```gdscript
 extends TextureRect
@@ -88,6 +98,7 @@ This short example starts the first camera by itself, and looks again every seco
 
 - Tested on one PC with one USB webcam (640x480, YUY2, 30 fps). NV12 and MJPEG were tested with generated video files, and RGB32 with simulated frames, not with real cameras.
 - It prefers 640x480. If the camera does not offer it, it picks another size.
+- The camera stays on while the panel is hidden or the game is paused. Call `stop()` on the `WebcamCapture` object, or `stop_capture()` on the panel, to turn it off.
 - One camera at a time. No sound, recording or deinterlacing.
 - Speed has not been measured or tuned yet.
 
@@ -95,4 +106,6 @@ See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for how it works and how to run t
 
 ## Licence
 
-This project has no licence file. The extension includes code from [godot-cpp](https://github.com/godotengine/godot-cpp), which uses the MIT licence. Keep [THIRD_PARTY_NOTICES.txt](godot/addons/webcam_interface/THIRD_PARTY_NOTICES.txt) with any copy of the built extension.
+This project is released into the public domain under [The Unlicense](LICENSE). You can use, change, share and sell it freely, and you do not have to give credit.
+
+The built extension also includes code from [godot-cpp](https://github.com/godotengine/godot-cpp), which uses the MIT licence. Keep [THIRD_PARTY_NOTICES.txt](godot/addons/webcam_interface/THIRD_PARTY_NOTICES.txt) with any copy of the built extension.
