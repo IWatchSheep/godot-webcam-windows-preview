@@ -11,7 +11,12 @@ if not exist "%GODOT%" (
     exit /b 1
 )
 if not exist "%PROJECT%\addons\webcam_interface\bin\webcam_interface.dll" (
-    echo The webcam extension has not been built. See README.md.
+    echo This is the source code, which does not include the built extension.
+    echo.
+    echo Download the ready-built ZIP, ending in windows-x64.zip, from the Releases page:
+    echo https://github.com/IWatchSheep/godot-webcam-windows-preview/releases/latest
+    echo.
+    echo To build it yourself instead, see README.md.
     pause
     exit /b 1
 )

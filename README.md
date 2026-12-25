@@ -17,7 +17,7 @@ The camera stays off until you press **Start**.
 
 ## Download it ready-built
 
-Get the ZIP from the [latest release](https://github.com/IWatchSheep/godot-webcam-windows-preview/releases/latest), extract it, and go to [Run the demo](#run-the-demo). The files are not digitally signed, so Windows may show a warning.
+Get the ZIP from the [latest release](https://github.com/IWatchSheep/godot-webcam-windows-preview/releases/latest), extract it, and go to [Run the demo](#run-the-demo). Choose the file ending in `windows-x64.zip`. The green **Code** button and the "Source code" files do not include the built extension. The files are not digitally signed, so Windows may show a warning.
 
 ## Build it yourself
 
