@@ -14,12 +14,17 @@ The camera stays off until you press **Start**.
 
 - Windows 11, 64-bit
 - [Godot 4.8](https://godotengine.org/download/windows/) (standard version)
+
+## Download it ready-built
+
+Get the ZIP from the [latest release](https://github.com/IWatchSheep/godot-webcam-windows-preview/releases/latest), extract it, and go to [Run the demo](#run-the-demo). The files are not digitally signed, so Windows may show a warning.
+
+## Build it yourself
+
+You only need this if you want to change the C++ code. You also need:
+
 - Visual Studio with the **Desktop development with C++** tools
 - [CMake](https://cmake.org/download/) 3.20 or newer, [Git](https://git-scm.com/) and [Python 3](https://www.python.org/)
-
-There is no ready-built download yet, so you need to build the extension once.
-
-## Build it
 
 Open PowerShell in the project folder and run:
 
@@ -100,6 +105,7 @@ This short example starts the first camera by itself, and looks again every seco
 - It prefers 640x480. If the camera does not offer it, it picks another size.
 - The camera stays on while the panel is hidden or the game is paused. Call `stop()` on the `WebcamCapture` object, or `stop_capture()` on the panel, to turn it off.
 - One camera at a time. No sound, recording or deinterlacing.
+- Exported (standalone) games have not been tested.
 - Speed has not been measured or tuned yet.
 
 See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for how it works and how to run the tests.
